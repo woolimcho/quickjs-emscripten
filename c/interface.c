@@ -1557,3 +1557,56 @@ JSValue *QTS_bjson_decode(JSContext *ctx, JSValueConst *data) {
   JSValue value = JS_ReadObject(ctx, buffer, length, 0);
   return jsvalue_to_heap(value);
 }
+
+// ----------------------------------------------------------------------------
+// Bytecode serialization
+//
+// These three functions expose the QuickJS C API for bytecode I/O that the
+// upstream quickjs-emscripten JS wrapper does not surface. They enable a
+// "compile once, execute many" workflow:
+//
+//   1. QTS_WriteBytecode: serialize a compiled function/module (produced by
+//      JS_Eval with JS_EVAL_FLAG_COMPILE_ONLY) into an ArrayBuffer of QuickJS
+//      bytecode. The bytes are portable across contexts in the same runtime.
+//
+//   2. QTS_ReadBytecode: deserialize an ArrayBuffer back into an in-memory
+//      function/module handle, ready to execute. Much cheaper than re-parsing
+//      the original source — bytecode is already tokenized, parsed, and
+//      compiled.
+//
+//   3. QTS_EvalFunction: execute a function/module handle against the
+//      context's globalThis. This is what makes the compiled code "run" —
+//      e.g., installing globalThis.run = ... from the module body.
+//
+// Together they let you compile app code at deploy time, ship the bytecode
+// blob, and load it into fresh QuickJS contexts at runtime without paying
+// the parse cost on every cold start.
+
+JSValue *QTS_WriteBytecode(JSContext *ctx, JSValueConst *val) {
+  size_t length;
+  uint8_t *buffer = JS_WriteObject(ctx, &length, *val, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_REFERENCE);
+  if (!buffer)
+    return jsvalue_to_heap(JS_EXCEPTION);
+
+  JSValue array = JS_NewArrayBufferCopy(ctx, buffer, length);
+  js_free(ctx, buffer);
+  return jsvalue_to_heap(array);
+}
+
+JSValue *QTS_ReadBytecode(JSContext *ctx, JSValueConst *data) {
+  size_t length;
+  uint8_t *buffer = JS_GetArrayBuffer(ctx, &length, *data);
+  if (!buffer)
+    return jsvalue_to_heap(JS_EXCEPTION);
+
+  JSValue value = JS_ReadObject(ctx, buffer, length, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_REFERENCE);
+  return jsvalue_to_heap(value);
+}
+
+// JS_EvalFunction takes ownership of fun_obj; we dup before passing so the
+// caller's handle stays valid (matches the rest of the QTS_* FFI convention
+// where callers manage their own handle lifetimes).
+JSValue *QTS_EvalFunction(JSContext *ctx, JSValueConst *fun_obj) {
+  JSValue result = JS_EvalFunction(ctx, JS_DupValue(ctx, *fun_obj));
+  return jsvalue_to_heap(result);
+}
